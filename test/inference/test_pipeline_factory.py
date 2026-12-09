@@ -96,6 +96,20 @@ class TestPipelineFactory:
         assert create_pipeline(_config("person"), _SLOT).get_status()["models"] == {}
 
 
+class TestModelSlots:
+    def test_a_type_gives_the_models_its_class_runs(self, monkeypatch):
+        _register(monkeypatch)
+        assert pipeline_factory.get_model_slots(" Person ") == ("person_detector",)
+
+    def test_without_type_it_gives_the_models_of_the_default(self, monkeypatch):
+        _register(monkeypatch)
+        assert pipeline_factory.get_model_slots(None) == ("model_1",)
+
+    def test_an_unregistered_type_runs_no_model(self, monkeypatch):
+        _register(monkeypatch)
+        assert pipeline_factory.get_model_slots("persn") == ()
+
+
 class TestUnregisteredType:
     """Un `type` mal escrito no puede caer en el default: correría un proceso que nadie eligió."""
 

@@ -2,7 +2,7 @@
 
 Generado por `python ci/suite_index.py` desde `test/`. No editar a mano: se regenera, y el hook de commit avisa si quedó desactualizado.
 
-**118 archivos, 669 grupos, 3323 funciones de test.** pytest informa más casos porque cuenta cada parametrización por separado.
+**119 archivos, 679 grupos, 3366 funciones de test.** pytest informa más casos porque cuenta cada parametrización por separado.
 
 Cómo se corre (desde la raíz, con el intérprete del venv):
 
@@ -21,11 +21,11 @@ Cómo se corre (desde la raíz, con el intérprete del venv):
 | [test/ci/](#testci) | 2 | 22 |
 | [test/formats/](#testformats) | 6 | 98 |
 | [test/image_collector/](#testimage_collector) | 2 | 91 |
-| [test/inference/](#testinference) | 19 | 678 |
+| [test/inference/](#testinference) | 19 | 681 |
 | [test/inference/models/](#testinferencemodels) | 6 | 145 |
 | [test/license/](#testlicense) | 8 | 138 |
 | [test/modbus/](#testmodbus) | 5 | 230 |
-| [test/setup/](#testsetup) | 1 | 29 |
+| [test/setup/](#testsetup) | 2 | 69 |
 | [test/telemetry/](#testtelemetry) | 1 | 31 |
 | [test/telemetry/backends/](#testtelemetrybackends) | 3 | 85 |
 | [test/tools/](#testtools) | 1 | 5 |
@@ -2287,13 +2287,14 @@ Tests de la maquinaria del pipeline: carga de las etapas por slot, tiempos por e
 
 </details>
 
-### [test_pipeline_factory.py](../test/inference/test_pipeline_factory.py) — 12 tests
+### [test_pipeline_factory.py](../test/inference/test_pipeline_factory.py) — 15 tests
 
 Tests de la fábrica de pipelines y del NullPipeline.
 
 | Grupo | Qué prueba | Tests |
 |---|---|---:|
 | `TestPipelineFactory` |  | 8 |
+| `TestModelSlots` |  | 3 |
 | `TestUnregisteredType` | Un `type` mal escrito no puede caer en el default: correría un proceso que nadie eligió. | 4 |
 
 <details><summary>Tests</summary>
@@ -2307,6 +2308,10 @@ Tests de la fábrica de pipelines y del NullPipeline.
   - `test_two_slots_of_the_same_type_are_two_instances`
   - `test_the_default_is_registered`
   - `test_the_factory_does_not_load_the_models`
+- `TestModelSlots`
+  - `test_a_type_gives_the_models_its_class_runs`
+  - `test_without_type_it_gives_the_models_of_the_default`
+  - `test_an_unregistered_type_runs_no_model`
 - `TestUnregisteredType`
   - `test_it_gives_a_null_pipeline`
   - `test_the_null_pipeline_never_loads`
@@ -3621,7 +3626,7 @@ Tests del servidor Modbus: lectura de config, direccionamiento base-1, el contex
 
 ## test/setup/
 
-### [test_device_config.py](../test/setup/test_device_config.py) — 29 tests
+### [test_device_config.py](../test/setup/test_device_config.py) — 48 tests
 
 Tests del armado del config de un equipo: qué se saca, qué cámaras ve cada pipeline, qué se avisa y qué se rechaza.
 
@@ -3630,7 +3635,10 @@ Tests del armado del config de un equipo: qué se saca, qué cámaras ve cada pi
 | `TestCameras` | 4 |
 | `TestPipelines` | 9 |
 | `TestKept` | 3 |
-| `TestOverrides` | 3 |
+| `TestOverrides` | 6 |
+| `TestEdit` | 9 |
+| `TestNewCamera` | 3 |
+| `TestOutputName` | 4 |
 | `TestWizard` | 6 |
 | `TestMain` | 4 |
 
@@ -3659,6 +3667,28 @@ Tests del armado del config de un equipo: qué se saca, qué cámaras ve cada pi
   - `test_an_existing_value_is_replaced_and_parsed_as_yaml`
   - `test_a_key_that_does_not_exist_is_rejected`
   - `test_an_assignment_without_equals_is_rejected`
+  - `test_set_value_keeps_the_type_it_is_given`
+  - `test_set_value_rejects_a_key_under_a_missing_section`
+  - `test_get_value_returns_the_default_for_a_missing_path`
+- `TestEdit`
+  - `test_a_deleted_camera_disappears_from_every_place_that_names_it`
+  - `test_a_new_camera_is_added_and_no_pipeline_sees_it`
+  - `test_the_cameras_are_written_in_the_order_given`
+  - `test_a_pipeline_that_loses_every_camera_is_kept_disabled`
+  - `test_an_excluded_model_removes_the_pipelines_that_run_it`
+  - `test_without_a_model_list_every_model_stays`
+  - `test_an_unknown_model_is_rejected`
+  - `test_no_cameras_is_rejected`
+  - `test_the_base_is_not_modified`
+- `TestNewCamera`
+  - `test_the_next_slot_is_one_past_the_highest`
+  - `test_a_new_section_copies_the_template_with_its_own_values_blank`
+  - `test_without_a_template_the_section_opens_as_rtsp`
+- `TestOutputName`
+  - `test_the_name_carries_the_client_the_device_and_the_date`
+  - `test_accents_and_symbols_are_left_out_of_the_name`
+  - `test_without_client_or_device_the_date_is_the_name`
+  - `test_an_existing_file_gets_a_number_instead_of_being_overwritten`
 - `TestWizard`
   - `test_each_pipeline_is_asked_over_the_cameras_of_the_device`
   - `test_enter_takes_the_declared_cameras_of_each_pipeline`
@@ -3671,6 +3701,51 @@ Tests del armado del config de un equipo: qué se saca, qué cámaras ve cada pi
   - `test_a_cancel_writes_nothing`
   - `test_the_arguments_choose_the_cameras_of_each_pipeline`
   - `test_an_existing_output_is_not_overwritten_without_force`
+
+</details>
+
+### [test_device_config_gui.py](../test/setup/test_device_config_gui.py) — 21 tests
+
+Tests de la ventana que arma el config de un equipo: qué campos muestra, cómo se agregan y se borran cámaras, qué modelos lleva y cómo se nombra y se escribe el archivo.
+
+| Grupo | Tests |
+|---|---:|
+| `(sin clase)` | 1 |
+| `TestLook` | 2 |
+| `TestFields` | 5 |
+| `TestCameras` | 7 |
+| `TestModels` | 2 |
+| `TestSave` | 4 |
+
+<details><summary>Tests</summary>
+
+- `(sin clase)`
+  - `test_the_base_uses_pipeline_types_the_project_registers`
+- `TestLook`
+  - `test_it_wears_the_app_theme_the_base_chooses`
+  - `test_an_excluded_model_is_painted_as_a_warning`
+- `TestFields`
+  - `test_only_the_client_and_device_fields_are_editable`
+  - `test_the_app_name_and_subsystems_keep_the_base_values`
+  - `test_each_value_comes_back_with_the_type_it_had`
+  - `test_a_language_outside_the_choices_is_kept`
+  - `test_an_empty_device_id_is_rejected`
+- `TestCameras`
+  - `test_a_new_camera_takes_the_next_slot_and_starts_blank`
+  - `test_a_deleted_camera_leaves_the_config_and_its_pipelines`
+  - `test_a_deleted_base_slot_is_not_reused`
+  - `test_the_name_brand_address_and_decode_size_are_written`
+  - `test_a_new_brand_brings_its_driver_and_model`
+  - `test_a_decode_size_with_one_side_is_rejected`
+  - `test_no_camera_is_rejected`
+- `TestModels`
+  - `test_every_model_starts_included_and_says_who_uses_it`
+  - `test_an_excluded_model_takes_its_pipeline_with_it`
+- `TestSave`
+  - `test_the_file_is_named_after_the_client_and_device_in_the_output_folder`
+  - `test_saving_twice_keeps_both_files`
+  - `test_an_invalid_config_writes_nothing_and_says_why`
+  - `test_the_preview_says_what_is_left_to_assign_in_the_app`
 
 </details>
 
