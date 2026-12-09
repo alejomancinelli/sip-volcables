@@ -36,6 +36,16 @@ _PIPELINE_CLASSES: dict[str, type[AbstractPipeline]] = {
 REGISTERED_PIPELINES = tuple(_PIPELINE_CLASSES)
 
 
+def get_model_slots(pipeline_type: str | None) -> tuple[str, ...]:
+    """
+    Los slots de `inference.models` que corre un `type`, sin instanciar nada; vacío si no
+    está registrado. Lo lee quien arma un config sin levantar la app.
+    """
+    normalized = str(pipeline_type or "").strip().lower() or DEFAULT_PIPELINE
+    pipeline_class = _PIPELINE_CLASSES.get(normalized)
+    return tuple(pipeline_class.model_slots) if pipeline_class is not None else ()
+
+
 def create_pipeline(config_manager: ConfigManager, pipeline_slot: str) -> AbstractPipeline:
     """
     Devuelve el pipeline del slot pedido, sin cargar sus modelos.

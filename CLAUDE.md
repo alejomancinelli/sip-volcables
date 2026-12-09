@@ -195,7 +195,10 @@ SDK de cámara está en `setup/cameras/{windows,linux}/`; la de la Jetson, en
       cameras/                SDK de cámara, por fabricante y sistema
       venv-setup/             el venv, y verify_env.py que lo verifica en este equipo
       device-config/          el config.yaml de un equipo: del config completo, deja las
-                              cámaras y pipelines que tiene; se corre una vez, desde el repo
+                              cámaras y pipelines que tiene; se corre una vez, desde el repo.
+                              La ventana (`device_config_gui.py`) agrega y borra cámaras,
+                              elige los modelos y deja los pipelines para la app; sale a
+                              `out/` con el cliente, el equipo y la fecha en el nombre
       jetson/                 lo de sistema de la Jetson; el framework de inferencia y
                               sus versiones fijadas son de cada fork
     packages/                 wheels que no están en PyPI (stapipy)

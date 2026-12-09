@@ -30,7 +30,8 @@ What is removed, and how:
     list often means "all" (`image_collector.cameras`), so emptying it can widen what it
     selects, and whether that is right depends on the device.
   - Models stay. A model only loads when a running pipeline names it, so an unused one
-    costs nothing, and which pipeline uses which model is code, not config.
+    costs nothing here; the window below removes them because it sets what the device
+    carries.
 
 The output is one config.yaml, written without the comments of the input: it is the
 device's own copy, the one the app rewrites from the configuration panel anyway. Run once
@@ -58,14 +59,24 @@ reads.
 
 Exits 0 when the file is written, 1 when cancelled, 2 when the selection or a `--set` is
 invalid.
+
+**Two tools, two moments.** This script cuts a full config that already describes the
+plant down to one device: positions and pipelines exist, and only which ones the device has
+is chosen. `device_config_gui.py`, next to this file, sets up a new client's device to what
+they bought —the cameras it has, the models it carries— and leaves the rest to be
+configured in the plant, from the app (`edit_device_config()`). Both write through
+`save_config()` and read the same helpers below.
 """
 
 import argparse
 import copy
 import os
+import re
 import sys
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import yaml
 
@@ -89,6 +100,7 @@ class DeviceConfig:
     dropped_pipelines: list[str] = field(default_factory=list)
     idle_cameras: list[str] = field(default_factory=list)
     emptied_lists: list[str] = field(default_factory=list)
+    disabled_pipelines: list[str] = field(default_factory=list)
 
 
 def load_config(path: str) -> dict:
@@ -118,8 +130,8 @@ def build_device_config(base: dict, *, cameras: list[str] | None = None,
     ValueError for a slot that is not in `base`, a pipeline given a camera the device does
     not have, or one named in `pipelines` with None whose declared cameras are all gone.
     """
-    all_cameras = list(base.get("cameras", {}) or {})
-    sections = _get_pipeline_sections(base)
+    all_cameras = list(get_camera_sections(base))
+    sections = get_pipeline_sections(base)
     kept_cameras = _validate_selection("camera", cameras, all_cameras)
     is_explicit = pipelines is not None
     if pipelines is None:
@@ -172,6 +184,98 @@ def build_device_config(base: dict, *, cameras: list[str] | None = None,
     return DeviceConfig(config, dropped_pipelines, idle_cameras, emptied_lists)
 
 
+def edit_device_config(base: dict, *, cameras: dict[str, dict], models: list[str] | None = None,
+                       pipeline_models: dict[str, tuple[str, ...]] | None = None) -> DeviceConfig:
+    """
+    Returns a copy of `base` with `cameras` as its camera sections and only `models` as its
+    models; `base` is not modified. This is the window's edit: cameras are added and
+    deleted, and the pipelines are left to be configured later, from the app.
+
+    `cameras` maps each slot to its full section, in the order they are written. A slot of
+    `base` that is not there leaves every place that names it, as in
+    `build_device_config()`; a new slot is only added to `cameras:`, and no pipeline sees it
+    until someone assigns it. `models` are the model slots kept (None keeps them all), and
+    `pipeline_models` maps each pipeline slot to the models it runs: a pipeline that runs an
+    excluded model cannot load, so it is removed like a camera.
+
+    A pipeline that keeps running but loses every camera it declared is kept with
+    `enabled: false` and an empty `cameras` list, which the app's inference tab fills: left
+    enabled, the empty list would mean *every* camera.
+
+    Raises ValueError for no cameras or a model slot that is not in `base`.
+    """
+    if not cameras:
+        raise ValueError("The device has no cameras.")
+    all_models = list((base.get("inference", {}) or {}).get("models", {}) or {})
+    unknown = [slot for slot in models or [] if slot not in all_models]
+    if unknown:
+        raise ValueError(f"Unknown model slot(s): {', '.join(unknown)}. "
+                         f"Available: {', '.join(all_models) or 'none'}.")
+    removed_models = set() if models is None else set(all_models) - set(models)
+
+    sections = get_pipeline_sections(base)
+    pipeline_models = pipeline_models or {}
+    dropped_pipelines = [slot for slot in sections
+                         if removed_models & set(pipeline_models.get(slot, ()))]
+    removed_cameras = {slot for slot in get_camera_sections(base) if slot not in cameras}
+
+    config = copy.deepcopy(base)
+    config["cameras"] = copy.deepcopy(cameras)
+    for slot in removed_models:
+        del config["inference"]["models"][slot]
+
+    emptied_lists = []
+    _strip_slots(config, removed_cameras | set(dropped_pipelines), "", emptied_lists)
+
+    disabled_pipelines = []
+    for pipeline_slot in get_pipeline_sections(config):
+        path = f"inference.pipelines.{pipeline_slot}.cameras"
+        if path in emptied_lists:
+            emptied_lists.remove(path)
+            config["inference"]["pipelines"][pipeline_slot]["enabled"] = False
+            disabled_pipelines.append(pipeline_slot)
+
+    seen_cameras = set()
+    for section in get_pipeline_sections(config).values():
+        if section.get("enabled", True):
+            seen_cameras.update(section.get("cameras", []) or cameras)
+    idle_cameras = [slot for slot in cameras if slot not in seen_cameras]
+    return DeviceConfig(config, dropped_pipelines, idle_cameras, emptied_lists,
+                        disabled_pipelines)
+
+
+def next_camera_slot(taken: list[str]) -> str:
+    """
+    `camera_<N>`, one past the highest N in `taken`.
+
+    The caller passes the slots of the base too, so a new camera never takes the name of a
+    position that means something else on other devices.
+    """
+    numbers = [int(match.group(1)) for slot in taken
+               if (match := re.fullmatch(r"camera_(\d+)", slot))]
+    return f"camera_{max(numbers, default=0) + 1}"
+
+
+def new_camera_section(template: dict | None) -> dict:
+    """
+    A camera section shaped like `template`, with what belongs to one camera blanked: the
+    name, the address and the lens calibration. Without a template, the fewest keys a camera
+    opens with.
+    """
+    if not template:
+        return {"name": "", "enabled": True, "brand": "rtsp", "model": "generic",
+                "driver": "rtsp", "address": ""}
+    section = copy.deepcopy(template)
+    section.update(name="", enabled=True, address="")
+    lens_health = section.get("lens_health")
+    if isinstance(lens_health, dict):
+        if isinstance(lens_health.get("reference"), dict):
+            lens_health["reference"] = _blank(lens_health["reference"])
+        if isinstance(lens_health.get("roi"), dict):
+            lens_health["roi"] = _blank(lens_health["roi"])
+    return section
+
+
 def apply_overrides(config: dict, assignments: list[str]):
     """
     Applies `dotted.key=value` assignments in place; the value is parsed as YAML.
@@ -182,26 +286,76 @@ def apply_overrides(config: dict, assignments: list[str]):
         key, separator, raw_value = assignment.partition("=")
         if not separator or not key.strip():
             raise ValueError(f"'{assignment}' is not key=value.")
+        set_value(config, key.strip(),
+                  yaml.safe_load(raw_value) if raw_value.strip() else "")
 
-        *parents, leaf = key.strip().split(".")
-        node = config
-        for part in parents:
-            node = node.get(part) if isinstance(node, dict) else None
-            if not isinstance(node, dict):
-                break
-        if not isinstance(node, dict) or leaf not in node:
-            raise ValueError(f"'{key.strip()}' is not in the config.")
-        node[leaf] = yaml.safe_load(raw_value) if raw_value.strip() else ""
+
+def get_value(config: dict, key: str, default: object = None) -> object:
+    """The value at a dotted key, or `default` when any part of the path is missing."""
+    node = config
+    for part in key.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return default
+        node = node[part]
+    return node
+
+
+def set_value(config: dict, key: str, value: object):
+    """
+    Sets the value at a dotted key, in place.
+
+    Raises ValueError when the key is not already there: a typo must not add a setting
+    nobody reads.
+    """
+    *parents, leaf = key.split(".")
+    node = get_value(config, ".".join(parents)) if parents else config
+    if not isinstance(node, dict) or leaf not in node:
+        raise ValueError(f"'{key}' is not in the config.")
+    node[leaf] = value
+
+
+def output_file_name(config: dict, created_at: datetime) -> str:
+    """
+    `<client>_<device_id>_<YYYY-MM-DD_HHMM>.yaml`, with each part reduced to letters,
+    digits and dashes so the name is valid on any system.
+
+    A part that is empty is left out; the date is always there.
+    """
+    parts = [_slugify(str(get_value(config, "project.client", "") or "")),
+             _slugify(str(get_value(config, "system.device_id", "") or "")),
+             created_at.strftime("%Y-%m-%d_%H%M")]
+    return "_".join(part for part in parts if part) + ".yaml"
+
+
+def unique_path(path: str) -> str:
+    """`path`, or `path` with `-2`, `-3`… before the extension if it already exists."""
+    root, extension = os.path.splitext(path)
+    candidate, number = path, 2
+    while os.path.exists(candidate):
+        candidate = f"{root}-{number}{extension}"
+        number += 1
+    return candidate
+
+
+def get_camera_sections(config: dict) -> dict:
+    """`cameras`, with every section as a dict."""
+    return {slot: section or {} for slot, section in (config.get("cameras", {}) or {}).items()}
+
+
+def get_pipeline_sections(config: dict) -> dict:
+    """`inference.pipelines`, with every section as a dict."""
+    pipelines = (config.get("inference", {}) or {}).get("pipelines", {}) or {}
+    return {slot: section or {} for slot, section in pipelines.items()}
 
 
 def describe(config: dict) -> str:
     """The cameras and pipelines of a config, one per line, for choosing a selection."""
     lines = ["Cameras:"]
-    for slot, section in (config.get("cameras", {}) or {}).items():
-        lines.append(f"  {slot:<12} {(section or {}).get('name', '')}")
+    for slot, section in get_camera_sections(config).items():
+        lines.append(f"  {slot:<12} {section.get('name', '')}")
 
     lines.append("Pipelines:")
-    for slot, section in _get_pipeline_sections(config).items():
+    for slot, section in get_pipeline_sections(config).items():
         cameras = ", ".join(section.get("cameras", []) or []) or "all cameras"
         lines.append(f"  {slot:<12} {section.get('name', '')}  [{section.get('type', '')}]"
                      f"  on {cameras}")
@@ -216,9 +370,8 @@ def run_wizard(base: dict, ask: Ask = input) -> tuple[DeviceConfig, str] | None:
     Returns the device's config and the output path, or None when the person declines at
     the end. Nothing is written here.
     """
-    camera_sections = base.get("cameras", {}) or {}
-    names = {slot: str((section or {}).get("name", "")) for slot, section
-             in camera_sections.items()}
+    camera_sections = get_camera_sections(base)
+    names = {slot: str(section.get("name", "")) for slot, section in camera_sections.items()}
     all_cameras = list(camera_sections)
 
     print("\nCameras in the project:")
@@ -231,7 +384,7 @@ def run_wizard(base: dict, ask: Ask = input) -> tuple[DeviceConfig, str] | None:
     _print_numbered(cameras, names)
     print("\nWhich of them does each pipeline see? 0 = it does not run on this device.")
     pipelines = {}
-    for pipeline_slot, section in _get_pipeline_sections(base).items():
+    for pipeline_slot, section in get_pipeline_sections(base).items():
         declared = section.get("cameras", []) or cameras
         default = [index for index, slot in enumerate(cameras) if slot in declared]
         picked = _ask_numbers(f"  {pipeline_slot:<12} {section.get('name', '')}",
@@ -256,12 +409,6 @@ def run_wizard(base: dict, ask: Ask = input) -> tuple[DeviceConfig, str] | None:
     elif not _confirm("Write it?", True, ask):
         return None
     return device, output_path
-
-
-def _get_pipeline_sections(config: dict) -> dict:
-    """`inference.pipelines`, with every section as a dict."""
-    pipelines = (config.get("inference", {}) or {}).get("pipelines", {}) or {}
-    return {slot: section or {} for slot, section in pipelines.items()}
 
 
 def _validate_selection(kind: str, selection: list[str] | None,
@@ -301,6 +448,33 @@ def _strip_slots(node: object, slots: set[str], path: str, emptied_lists: list[s
             emptied_lists.append(path)
         for item in node:
             _strip_slots(item, slots, path, emptied_lists)
+
+
+def _blank(section: dict) -> dict:
+    """The same keys, each at its empty value; a nested map is emptied, not blanked."""
+    return {key: _empty(value) for key, value in section.items()}
+
+
+def _empty(value: object) -> object:
+    """0, 0.0, '', False, [] or {}, by the type of `value`."""
+    if isinstance(value, dict):
+        return {}
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return type(value)(0)
+    if isinstance(value, str):
+        return ""
+    if isinstance(value, list):
+        return []
+    return None
+
+
+def _slugify(text: str) -> str:
+    """Letters and digits kept, anything else as a single dash, lowercase."""
+    slug = re.sub(r"[^0-9a-zA-Z]+", "-", unicodedata.normalize("NFKD", text)
+                  .encode("ascii", "ignore").decode("ascii"))
+    return slug.strip("-").lower()
 
 
 def _print_numbered(slots: list[str], names: dict[str, str]):
